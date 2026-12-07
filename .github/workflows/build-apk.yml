@@ -56,7 +56,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 - << 'PYEOF'
-          import os
+          import os, textwrap
 
           index_path = "android-project/app/src/main/assets/index.html"
           if not os.path.exists(index_path):
@@ -247,27 +247,28 @@ jobs:
               )
 
           # 5. Auto target calculation helper before schedulePreviewUpdate
-          helper_code = '''function computeAutoTargetBySteps(count, currency) {
-      const n = Math.max(10, Math.min(200, Math.floor(Number(count) || 30)));
-      const step = ["EUR", "USD"].includes(currency) ? 1 : 10;
-      let total = 0;
-      for (let i = 1; i <= n; i++) total += i * step;
-      return total;
-    }
+          helper_code = textwrap.dedent('''\
+              function computeAutoTargetBySteps(count, currency) {
+                const n = Math.max(10, Math.min(200, Math.floor(Number(count) || 30)));
+                const step = ["EUR", "USD"].includes(currency) ? 1 : 10;
+                let total = 0;
+                for (let i = 1; i <= n; i++) total += i * step;
+                return total;
+              }
 
-    function resolveTargetAmount(rawTargetStr, safeCount, currency) {
-      const trimmed = String(rawTargetStr ?? "").trim();
-      const parsed = parseNumericInput(trimmed);
-      if (trimmed === "" || !Number.isFinite(parsed)) {
-        return { valid: true, amount: computeAutoTargetBySteps(safeCount, currency) };
-      }
-      if (parsed < 0.01 || parsed > 1000000000) {
-        return { valid: false, amount: 0 };
-      }
-      return { valid: true, amount: Math.min(parsed, 1000000000) };
-    }
+              function resolveTargetAmount(rawTargetStr, safeCount, currency) {
+                const trimmed = String(rawTargetStr ?? "").trim();
+                const parsed = parseNumericInput(trimmed);
+                if (trimmed === "" || !Number.isFinite(parsed)) {
+                  return { valid: true, amount: computeAutoTargetBySteps(safeCount, currency) };
+                }
+                if (parsed < 0.01 || parsed > 1000000000) {
+                  return { valid: false, amount: 0 };
+                }
+                return { valid: true, amount: Math.min(parsed, 1000000000) };
+              }
 
-    '''
+              ''')
           if "function computeAutoTargetBySteps(" not in html:
               html = replace_exact(
                   html,
@@ -277,87 +278,89 @@ jobs:
               )
 
           # 6. Replace updatePreviewNow and applyNewGoal individually by brace matching
-          new_preview_fn = '''function updatePreviewNow() {
-      const rawTargetStr = document.getElementById("goalTargetInput").value;
-      const rawCount = parseCountInput(document.getElementById("goalCountInput").value);
-      const safeCount = Number.isFinite(rawCount) ? Math.max(10, Math.min(200, rawCount)) : 30;
-      const currency = document.getElementById("goalCurrencySelect").value;
-      const period = document.getElementById("goalPeriodSelect").value;
+          new_preview_fn = textwrap.dedent('''\
+              function updatePreviewNow() {
+                const rawTargetStr = document.getElementById("goalTargetInput").value;
+                const rawCount = parseCountInput(document.getElementById("goalCountInput").value);
+                const safeCount = Number.isFinite(rawCount) ? Math.max(10, Math.min(200, rawCount)) : 30;
+                const currency = document.getElementById("goalCurrencySelect").value;
+                const period = document.getElementById("goalPeriodSelect").value;
 
-      const resolved = resolveTargetAmount(rawTargetStr, safeCount, currency);
-      const safeTarget = resolved.valid ? resolved.amount : 0;
-      document.getElementById("goalTargetInput").placeholder = String(computeAutoTargetBySteps(safeCount, currency));
+                const resolved = resolveTargetAmount(rawTargetStr, safeCount, currency);
+                const safeTarget = resolved.valid ? resolved.amount : 0;
+                document.getElementById("goalTargetInput").placeholder = String(computeAutoTargetBySteps(safeCount, currency));
 
-      const prevCurrency = appState.currency;
-      appState.currency = currency;
-      const centsArr = calculateEnvelopeCents(safeTarget, safeCount, formSelectedMode);
-      appState.currency = prevCurrency;
+                const prevCurrency = appState.currency;
+                appState.currency = currency;
+                const centsArr = calculateEnvelopeCents(safeTarget, safeCount, formSelectedMode);
+                appState.currency = prevCurrency;
 
-      const minCents = centsArr[0];
-      const maxCents = centsArr[centsArr.length - 1];
-      const totalCents = centsArr.reduce((acc, v) => acc + v, 0);
-      const avgCents = Math.round(totalCents / safeCount);
+                const minCents = centsArr[0];
+                const maxCents = centsArr[centsArr.length - 1];
+                const totalCents = centsArr.reduce((acc, v) => acc + v, 0);
+                const avgCents = Math.round(totalCents / safeCount);
 
-      document.getElementById("previewAvg").textContent = formatMoney(avgCents, currency, true);
-      document.getElementById("previewRange").textContent =
-        minCents === maxCents
-          ? formatMoney(minCents, currency, true)
-          : `${formatMoney(minCents, currency, false)} — ${formatMoney(maxCents, currency, true)}`;
-      document.getElementById("previewEta").textContent = computeCompletionDate(safeCount, period, appState.lang);
-    }'''
+                document.getElementById("previewAvg").textContent = formatMoney(avgCents, currency, true);
+                document.getElementById("previewRange").textContent =
+                  minCents === maxCents
+                    ? formatMoney(minCents, currency, true)
+                    : `${formatMoney(minCents, currency, false)} — ${formatMoney(maxCents, currency, true)}`;
+                document.getElementById("previewEta").textContent = computeCompletionDate(safeCount, period, appState.lang);
+              }''')
 
-          new_apply_fn = '''function applyNewGoal() {
-      const t = I18N[appState.lang];
-      const rawTargetStr = document.getElementById("goalTargetInput").value;
-      const rawCount = parseCountInput(document.getElementById("goalCountInput").value);
-      const currency = ALLOWED_CURRENCIES.includes(document.getElementById("goalCurrencySelect").value)
-        ? document.getElementById("goalCurrencySelect").value
-        : "MDL";
+          new_apply_fn = textwrap.dedent('''\
+              function applyNewGoal() {
+                const t = I18N[appState.lang];
+                const rawTargetStr = document.getElementById("goalTargetInput").value;
+                const rawCount = parseCountInput(document.getElementById("goalCountInput").value);
+                const currency = ALLOWED_CURRENCIES.includes(document.getElementById("goalCurrencySelect").value)
+                  ? document.getElementById("goalCurrencySelect").value
+                  : "MDL";
 
-      if (!Number.isInteger(rawCount) || rawCount < 10 || rawCount > 200) {
-        showToast(t.toastInvalidGoal);
-        return;
-      }
+                if (!Number.isInteger(rawCount) || rawCount < 10 || rawCount > 200) {
+                  showToast(t.toastInvalidGoal);
+                  return;
+                }
 
-      const resolved = resolveTargetAmount(rawTargetStr, rawCount, currency);
-      if (!resolved.valid) {
-        showToast(t.toastInvalidGoal);
-        return;
-      }
+                const resolved = resolveTargetAmount(rawTargetStr, rawCount, currency);
+                if (!resolved.valid) {
+                  showToast(t.toastInvalidGoal);
+                  return;
+                }
 
-      const icon = document.getElementById("goalIconSelect").value || "🎯";
-      const enteredTitle = document.getElementById("goalTitleInput").value.trim().slice(0, 80);
-      const title = enteredTitle || t.defaultGoalTitle;
-      const period = ALLOWED_PERIODS.includes(document.getElementById("goalPeriodSelect").value)
-        ? document.getElementById("goalPeriodSelect").value
-        : "weekly";
+                const icon = document.getElementById("goalIconSelect").value || "🎯";
+                const enteredTitle = document.getElementById("goalTitleInput").value.trim().slice(0, 80);
+                const title = enteredTitle || t.defaultGoalTitle;
+                const period = ALLOWED_PERIODS.includes(document.getElementById("goalPeriodSelect").value)
+                  ? document.getElementById("goalPeriodSelect").value
+                  : "weekly";
 
-      const newGoal = {
-        ...appState,
-        id: createGoalId(),
-        title,
-        icon,
-        target: Math.max(1, Math.round(resolved.amount)),
-        count: rawCount,
-        currency,
-        mode: formSelectedMode,
-        period,
-        reminderTime: "09:00",
-        reminderEnabled: false,
-        reminderFrequency: "daily",
-        reminderWeekday: 1,
-        reminderDay: 1,
-        reminderMonth: 1,
-        checked: new Array(rawCount).fill(false)
-      };
-      goals.push(newGoal);
-      appState = newGoal;
-      activeGoalId = newGoal.id;
-      isCreatingNewGoal = false;
-      saveStateToStorage(true);
-      closeModal("modalCreate");
-      renderMainScreen();
-    }'''
+                const newGoal = {
+                  ...appState,
+                  id: createGoalId(),
+                  title,
+                  icon,
+                  target: Math.max(1, Math.round(resolved.amount)),
+                  count: rawCount,
+                  currency,
+                  mode: formSelectedMode,
+                  period,
+                  reminderTime: "09:00",
+                  reminderEnabled: false,
+                  reminderFrequency: "daily",
+                  reminderWeekday: 1,
+                  reminderDay: 1,
+                  reminderMonth: 1,
+                  checked: new Array(rawCount).fill(false)
+                };
+                goals.push(newGoal);
+                appState = newGoal;
+                activeGoalId = newGoal.id;
+                isCreatingNewGoal = false;
+                saveStateToStorage(true);
+                closeModal("modalCreate");
+                renderMainScreen();
+              }''')
 
           html = replace_block_by_signature(html, "function updatePreviewNow()", new_preview_fn, "updatePreviewNow")
           html = replace_block_by_signature(html, "function applyNewGoal()", new_apply_fn, "applyNewGoal")
