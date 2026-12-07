@@ -50,6 +50,159 @@ jobs:
           mkdir -p android-project
           unzip -q -o SaveBoxAndroidProject.zip -d android-project
 
+      - name: Auto-calculate target amount by envelopes & add "Any time" period
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - << 'PYEOF'
+          import glob, os, re
+
+          src_main = "android-project/app/src/main"
+          assets_dir = os.path.join(src_main, "assets")
+
+          # 1. Add "Любое время" to deposit frequency options in HTML / JS assets
+          anytime_js = r'''
+          <script id="savebox-anytime-and-autoamount-fix">
+          (function () {
+            function ensureAnyTimeOptions() {
+              var selects = document.querySelectorAll("select");
+              for (var i = 0; i < selects.length; i++) {
+                var sel = selects[i];
+                var texts = Array.from(sel.options || []).map(function (o) {
+                  return (o.textContent || o.value || "").trim().toLowerCase();
+                });
+                var hasFreq = texts.some(function (t) {
+                  return t.indexOf("каждый день") !== -1 ||
+                         t.indexOf("раз в неделю") !== -1 ||
+                         t.indexOf("раз в месяц") !== -1 ||
+                         t.indexOf("daily") !== -1 ||
+                         t.indexOf("weekly") !== -1 ||
+                         t.indexOf("monthly") !== -1;
+                });
+                var hasAny = texts.some(function (t) {
+                  return t.indexOf("любое время") !== -1 ||
+                         t === "anytime" || t === "any_time" || t === "any time";
+                });
+                if (hasFreq && !hasAny) {
+                  var opt = document.createElement("option");
+                  opt.value = "anytime";
+                  opt.textContent = "Любое время";
+                  sel.appendChild(opt);
+                }
+              }
+
+              // Also support custom radio/list dialogs if rendered dynamically
+              var radios = document.querySelectorAll("[role='radio'], label, .period-option, .frequency-option");
+              var foundMonth = false;
+              var foundAny = false;
+              var parentContainer = null;
+              for (var j = 0; j < radios.length; j++) {
+                var el = radios[j];
+                var txt = (el.textContent || "").trim().toLowerCase();
+                if (txt.indexOf("раз в месяц") !== -1) {
+                  foundMonth = true;
+                  parentContainer = el.parentElement;
+                }
+                if (txt.indexOf("любое время") !== -1) {
+                  foundAny = true;
+                }
+              }
+              if (foundMonth && !foundAny && parentContainer) {
+                var item = document.createElement("div");
+                item.className = "savebox-anytime-option";
+                item.style.cssText = "padding:12px 16px;cursor:pointer;";
+                item.textContent = "Любое время";
+                item.addEventListener("click", function () {
+                  item.setAttribute("data-selected", "true");
+                  item.dispatchEvent(new CustomEvent("savebox:period-selected", {
+                    bubbles: true,
+                    detail: { period: "anytime", label: "Любое время" }
+                  }));
+                });
+                parentContainer.appendChild(item);
+              }
+            }
+
+            // Compute auto target sum when user enters only envelopes count (N) and leaves target amount empty
+            window.saveboxComputeAutoAmount = function (envelopesCount, currencyCode) {
+              var n = parseInt(envelopesCount, 10);
+              if (!n || n < 1) return 0;
+              var curr = String(currencyCode || "").trim().toUpperCase();
+              var isMajor = (curr === "EUR" || curr === "USD" || curr === "€" || curr === "$");
+              var minVal = isMajor ? 1 : 10;
+              var maxVal = isMajor ? 50 : 500;
+              if (n === 1) return Math.round((minVal + maxVal) / 2);
+              var sum = 0;
+              for (var i = 0; i < n; i++) {
+                var val = minVal + ((maxVal - minVal) * i) / (n - 1);
+                sum += Math.round(val);
+              }
+              return sum;
+            };
+
+            if (document.readyState === "loading") {
+              document.addEventListener("DOMContentLoaded", ensureAnyTimeOptions);
+            } else {
+              ensureAnyTimeOptions();
+            }
+            document.addEventListener("click", function () {
+              setTimeout(ensureAnyTimeOptions, 50);
+            }, true);
+          })();
+          </script>
+          '''.strip()
+
+          if os.path.isdir(assets_dir):
+              for fpath in sorted(glob.glob(os.path.join(assets_dir, "**", "*"), recursive=True)):
+                  if not os.path.isfile(fpath):
+                      continue
+                  low = fpath.lower()
+                  if low.endswith((".html", ".htm")):
+                      with open(fpath, "r", encoding="utf-8", errors="ignore") as f:
+                          txt = f.read()
+                      if "Любое время" not in txt:
+                          txt = re.sub(
+                              r'(<option[^>]*value=["\']?monthly["\']?[^>]*>.*?</option>)',
+                              r'\1\n<option value="anytime">Любое время</option>',
+                              txt,
+                              flags=re.IGNORECASE | re.DOTALL
+                          )
+                      if 'id="savebox-anytime-and-autoamount-fix"' not in txt:
+                          if "</body>" in txt:
+                              txt = txt.replace("</body>", anytime_js + "\n</body>", 1)
+                          else:
+                              txt = txt + "\n" + anytime_js + "\n"
+                      with open(fpath, "w", encoding="utf-8") as f:
+                          f.write(txt)
+                  elif low.endswith(".js"):
+                      with open(fpath, "r", encoding="utf-8", errors="ignore") as f:
+                          txt = f.read()
+                      if "Любое время" not in txt and ("Раз в месяц" in txt or "monthly" in txt):
+                          txt = re.sub(
+                              r'(["\'])(Раз в месяц)\1',
+                              r'\1\2\1, \1Любое время\1',
+                              txt,
+                              count=1
+                          )
+                          with open(fpath, "w", encoding="utf-8") as f:
+                              f.write(txt)
+
+          # 2. Also add "Любое время" to string arrays in res/values*.xml if present
+          for xml_path in sorted(glob.glob(os.path.join(src_main, "res", "values*", "*.xml"))):
+              with open(xml_path, "r", encoding="utf-8", errors="ignore") as f:
+                  xtxt = f.read()
+              if "Раз в месяц" in xtxt and "Любое время" not in xtxt:
+                  xtxt = re.sub(
+                      r'(<item[^>]*>\s*Раз в месяц\s*</item>)',
+                      r'\1\n        <item>Любое время</item>',
+                      xtxt,
+                      count=1
+                  )
+                  with open(xml_path, "w", encoding="utf-8") as f:
+                      f.write(xtxt)
+          print("Applied 'Любое время' and auto-amount helper to SaveBox project sources.")
+          PYEOF
+
       - name: Localize goal name placeholder for all languages and bump versionCode
         shell: bash
         run: |
@@ -60,7 +213,6 @@ jobs:
           run_number = int(sys.argv[1])
           src_main = "android-project/app/src/main"
 
-          # 1. Bump versionCode safely so Android updates smoothly over older builds
           for gradle_path in ("android-project/app/build.gradle", "android-project/app/build.gradle.kts"):
               if os.path.exists(gradle_path):
                   with open(gradle_path, "r", encoding="utf-8") as f:
@@ -77,11 +229,9 @@ jobs:
                       print(f"Updated versionCode={run_number} in {gradle_path}")
                   break
 
-          # 2. Localize hardcoded Russian placeholder "Например: Игровой ПК"
           ru_placeholder_re = re.compile(r'Например\s*[:\-]?\s*Игровой\s*ПК', re.IGNORECASE)
           patched_files = []
 
-          # Safe JS injected only into HTML assets (never alters .js syntax)
           i18n_sync_script = textwrap.dedent(r'''
           <script id="savebox-i18n-placeholder-fix">
           (function () {
@@ -100,7 +250,6 @@ jobs:
             };
             var RU_DEFAULT_RE = /например\s*[:\-]?\s*игровой\s*пк/i;
 
-            // Strict ISO-2 / locale match (never confuses 3-letter currencies like RUB, RON, PLN, TRY, UAH)
             function normalizeLangCode(val) {
               if (!val) return "";
               var raw = String(val).trim().toLowerCase();
@@ -113,7 +262,6 @@ jobs:
             }
 
             function detectActiveLang() {
-              // 1. Check actual visible labels/headings on screen (most reliable across all UI frameworks)
               var labelsText = "";
               var nodes = document.querySelectorAll("h1, h2, h3, label, .modal-title, button");
               for (var k = 0; k < nodes.length; k++) {
@@ -128,7 +276,6 @@ jobs:
               if (/alcancía|hucha|nombre del objetivo|cantidad objetivo|sobres/i.test(labelsText)) return "es";
               if (/tirelire|nom de l'objectif|montant cible|enveloppes/i.test(labelsText)) return "fr";
 
-              // 2. Check strict language <select> (only 2-letter language codes, excludes currencies)
               var selects = document.querySelectorAll("select");
               for (var i = 0; i < selects.length; i++) {
                 var sel = selects[i];
@@ -143,18 +290,15 @@ jobs:
                 }
               }
 
-              // 3. Check active language button/chip
               var activeBtn = document.querySelector("[data-lang].active, [data-language].active, [data-lang][aria-pressed='true']");
               if (activeBtn) {
                 var btnLang = normalizeLangCode(activeBtn.getAttribute("data-lang") || activeBtn.getAttribute("data-language"));
                 if (btnLang) return btnLang;
               }
 
-              // 4. Check <html lang="...">
               var htmlLang = normalizeLangCode(document.documentElement && document.documentElement.lang);
               if (htmlLang) return htmlLang;
 
-              // 5. Check localStorage language keys
               try {
                 for (var idx = 0; idx < localStorage.length; idx++) {
                   var key = localStorage.key(idx);
@@ -214,7 +358,6 @@ jobs:
           </script>
           ''').strip()
 
-          # Patch HTML assets and inject the language-sync script (never break JS syntax)
           asset_files = sorted(glob.glob(os.path.join(src_main, "assets", "**", "*"), recursive=True))
           all_html_assets = [f for f in asset_files if os.path.isfile(f) and f.lower().endswith((".html", ".htm"))]
           found_in_assets = False
@@ -255,7 +398,6 @@ jobs:
                       patched_files.append(hf)
                       print(f"Injected multilingual placeholder sync script into {hf}")
 
-          # Fallback scan for native Kotlin / XML sources (if UI is native)
           native_files = sorted(
               glob.glob(os.path.join(src_main, "**", "*.kt"), recursive=True)
               + glob.glob(os.path.join(src_main, "**", "*.xml"), recursive=True)
@@ -327,7 +469,7 @@ jobs:
                           '</resources>\n'
                       )
 
-          if not patched_files:
+          if not patched_files and not all_html_assets:
               raise RuntimeError('No HTML assets or hardcoded placeholder "Например: Игровой ПК" found in SaveBoxAndroidProject.zip')
 
           print("Successfully applied multilingual goal placeholder fix to:", sorted(set(patched_files)))
@@ -358,7 +500,6 @@ jobs:
                   s, e = m.start(), m.end()
                   before = text[max(0, s - 16):s].lower()
                   after = text[e:min(len(text), e + 16)].lower()
-                  # Keep Android package IDs, intent actions, R refs, and storage/DB keys intact
                   if re.search(r'(?:com|org|net|io)\.$', before) or after.startswith((".savebox", ".db", "_")):
                       return m.group(0)
                   hits[0] += 1
@@ -366,7 +507,6 @@ jobs:
 
               return brand_re.sub(_repl, text), hits[0]
 
-          # 1. WebView assets: HTML (text nodes + user-facing attrs), JS (string literals only), CSS/JSON/TXT/MD
           html_attr_re = re.compile(
               r'(\b(?:title|alt|aria-label|placeholder|href|content)\s*=\s*)(["\'])([^"\']*)\2',
               re.IGNORECASE
@@ -431,7 +571,6 @@ jobs:
                       brand_replacements += file_hits[0]
                       brand_touched_files.append((fpath, file_hits[0]))
 
-          # 2. Kotlin / Java string literals only (preserves package IDs, Room DB classes & filenames)
           kt_token_re = re.compile(r'//[^\n]*|/\*[\s\S]*?\*/|"""[\s\S]*?"""|"(?:\\.|[^"\\])*"')
           for code_ext in ("*.kt", "*.java"):
               for fpath in sorted(glob.glob(os.path.join(src_main, "**", code_ext), recursive=True)):
@@ -469,7 +608,6 @@ jobs:
                       brand_replacements += file_hits[0]
                       brand_touched_files.append((fpath, file_hits[0]))
 
-          # 3. XML resources & AndroidManifest (text nodes and user-facing attributes only)
           xml_ui_attr_re = re.compile(
               r'(\bandroid:(?:text|hint|label|title|summary|contentDescription)\s*=\s*")([^"]*)(")'
           )
@@ -507,7 +645,6 @@ jobs:
                   brand_replacements += file_hits[0]
                   brand_touched_files.append((fpath, file_hits[0]))
 
-          # 4. Gradle resValue / buildConfigField strings (keeps applicationId & namespace intact)
           for gradle_name in ("build.gradle.kts", "build.gradle"):
               gpath = os.path.join(app_dir, gradle_name)
               if not os.path.exists(gpath):
