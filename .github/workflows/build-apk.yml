@@ -9,7 +9,7 @@ on:
 
 concurrency:
   group: savebox-build-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -28,6 +28,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
@@ -37,7 +38,7 @@ jobs:
       - name: Install Android SDK components
         run: |
           yes | sdkmanager --licenses > /dev/null 2>&1 || true
-          sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
 
       - name: Download and install Gradle
         run: |
@@ -50,7 +51,7 @@ jobs:
           mkdir -p android-project
           unzip -q -o SaveBoxAndroidProject.zip -d android-project
 
-      - name: Patch index.html for step-by-step auto amount & "Любое время" period
+      - name: Patch index.html logic strictly (auto-sum by N & "Любое время")
         shell: bash
         run: |
           set -euo pipefail
@@ -59,231 +60,327 @@ jobs:
 
           index_path = "android-project/app/src/main/assets/index.html"
           if not os.path.exists(index_path):
-              raise RuntimeError("index.html not found at " + index_path)
+              raise RuntimeError(f"index.html not found at {index_path}")
 
-          with open(index_path, "r", encoding="utf-8", errors="ignore") as f:
+          with open(index_path, "r", encoding="utf-8") as f:
               html = f.read()
 
-          patch_script = r'''
-          <script id="savebox-auto-amount-and-anytime">
-          (function () {
-            var userEditedAmount = false;
-            var syncing = false;
+          def replace_exact(src: str, old: str, new: str, label: str) -> str:
+              if old not in src:
+                  raise RuntimeError(f"Patch anchor missing for [{label}]: {old!r}")
+              if src.count(old) > 1:
+                  raise RuntimeError(f"Patch anchor ambiguous ({src.count(old)} matches) for [{label}]")
+              return src.replace(old, new, 1)
 
-            function getCurrencyMode() {
-              var labels = document.querySelectorAll("label, div, span, p, button, select");
-              for (var i = 0; i < labels.length; i++) {
-                var txt = (labels[i].textContent || "").trim();
-                if (/^валюта$/i.test(txt) && labels[i].parentElement) {
-                  var ctrl = labels[i].parentElement.querySelector("select, button, input");
-                  if (ctrl) {
-                    var val = (ctrl.value || ctrl.textContent || "").toUpperCase();
-                    if (/\b(EUR|USD)\b|[€$]/.test(val)) return "MAJOR";
-                    if (val.trim()) return "OTHER";
-                  }
-                }
-              }
-              var selects = document.querySelectorAll("select");
-              for (var s = 0; s < selects.length; s++) {
-                var optTxt = selects[s].options && selects[s].selectedIndex >= 0
-                  ? selects[s].options[selects[s].selectedIndex].textContent
-                  : "";
-                var sv = ((selects[s].value || "") + " " + (optTxt || "")).toUpperCase();
-                if (/\b(EUR|USD)\b|[€$]/.test(sv)) return "MAJOR";
-              }
-              return "MAJOR";
-            }
+          def can_start_regex(src: str, pos: int) -> bool:
+              j = pos - 1
+              while j >= 0 and src[j].isspace():
+                  j -= 1
+              if j < 0:
+                  return True
+              if src[j] in "=(,[!:&|?+-/{;~^":
+                  return True
+              k = j
+              while k >= 0 and (src[k].isalnum() or src[k] == "_"):
+                  k -= 1
+              word = src[k + 1:j + 1]
+              return word in {"return", "typeof", "case", "in", "of", "yield", "throw", "delete", "void", "else"}
 
-            // Пошаговый расчёт:
-            // Для EUR/USD: 1, 2, 3, 4 ... до 50 (шаг 1; при N != 50 равномерно по шкале 1..50)
-            // Для остальных валют: 10, 20, 30, 40 ... до 500 (шаг 10; при N != 50 равномерно по шкале 10..500)
-            function calcStepSeriesSum(count, currencyMode) {
-              var n = parseInt(count, 10);
-              if (!n || n < 1) return 0;
-              var startVal = currencyMode === "MAJOR" ? 1 : 10;
-              var endVal = currencyMode === "MAJOR" ? 50 : 500;
-              var step = currencyMode === "MAJOR" ? 1 : 10;
+          def replace_block_by_signature(src: str, signature: str, replacement: str, label: str) -> str:
+              start = src.find(signature)
+              if start == -1:
+                  raise RuntimeError(f"Function signature not found for [{label}]: {signature}")
+              brace_start = src.find("{", start)
+              if brace_start == -1:
+                  raise RuntimeError(f"Opening brace not found for [{label}]")
 
-              if (n === 1) return startVal;
-              if (n === 50) {
-                var exactTotal = 0;
-                for (var k = 0; k < 50; k++) {
-                  exactTotal += startVal + k * step;
-                }
-                return exactTotal; // 1275 для EUR/USD или 12750 для остальных
-              }
+              depth = 0
+              in_single = False
+              in_double = False
+              in_template = False
+              in_line_comment = False
+              in_block_comment = False
+              in_regex = False
+              in_regex_class = False
+              escaped = False
+              end = -1
 
-              var total = 0;
-              for (var i = 0; i < n; i++) {
-                var raw = startVal + ((endVal - startVal) * i) / (n - 1);
-                var snapped = Math.round(raw / step) * step;
-                total += Math.max(startVal, snapped);
-              }
-              return total;
-            }
+              idx = brace_start
+              while idx < len(src):
+                  ch = src[idx]
+                  nxt = src[idx + 1] if idx + 1 < len(src) else ""
 
-            function findInputs() {
-              var amountInput = null;
-              var envelopesInput = null;
-              var nodes = document.querySelectorAll("label, div, span, p");
-              for (var i = 0; i < nodes.length; i++) {
-                var el = nodes[i];
-                if (el.children.length > 2) continue;
-                var t = (el.textContent || "").trim();
-                var box = el.parentElement;
-                for (var d = 0; d < 3 && box; d++) {
-                  var inp = box.querySelector("input");
-                  if (inp) {
-                    if (!amountInput && /нужная\s*сумма|целевая\s*сумма|target\s*amount/i.test(t)) {
-                      amountInput = inp;
-                    } else if (!envelopesInput && /число\s*конвертов|количество\s*конвертов|envelopes/i.test(t)) {
-                      envelopesInput = inp;
-                    }
-                  }
-                  box = box.parentElement;
-                }
-              }
-              return { amountInput: amountInput, envelopesInput: envelopesInput };
-            }
+                  if in_line_comment:
+                      if ch == "\n":
+                          in_line_comment = False
+                      idx += 1
+                      continue
 
-            function setNativeValue(input, value) {
-              var str = String(value);
-              if (input.value === str) return;
-              syncing = true;
-              try {
-                var desc = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value");
-                if (desc && desc.set) {
-                  desc.set.call(input, str);
-                } else {
-                  input.value = str;
-                }
-                input.dispatchEvent(new Event("input", { bubbles: true }));
-                input.dispatchEvent(new Event("change", { bubbles: true }));
-                input.dispatchEvent(new Event("blur", { bubbles: true }));
-              } finally {
-                syncing = false;
-              }
-            }
+                  if in_block_comment:
+                      if ch == "*" and nxt == "/":
+                          in_block_comment = False
+                          idx += 2
+                          continue
+                      idx += 1
+                      continue
 
-            function syncAutoAmount(forceIfEmpty) {
-              var pair = findInputs();
-              var amountInput = pair.amountInput;
-              var envelopesInput = pair.envelopesInput;
-              if (!amountInput || !envelopesInput) return false;
+                  if in_regex:
+                      if escaped:
+                          escaped = False
+                          idx += 1
+                          continue
+                      if ch == "\\":
+                          escaped = True
+                          idx += 1
+                          continue
+                      if ch == "[" and not in_regex_class:
+                          in_regex_class = True
+                          idx += 1
+                          continue
+                      if ch == "]" and in_regex_class:
+                          in_regex_class = False
+                          idx += 1
+                          continue
+                      if ch == "/" and not in_regex_class:
+                          in_regex = False
+                          idx += 1
+                          continue
+                      idx += 1
+                      continue
 
-              if (!amountInput.dataset.sbBound) {
-                amountInput.dataset.sbBound = "1";
-                amountInput.addEventListener("input", function () {
-                  if (syncing) return;
-                  var raw = String(amountInput.value || "").trim();
-                  userEditedAmount = raw !== "" && Number(raw) > 0;
-                });
-                var wrap = amountInput.parentElement;
-                if (wrap) {
-                  wrap.addEventListener("click", function (e) {
-                    if (e.target !== amountInput) {
-                      setTimeout(function () {
-                        if (String(amountInput.value || "").trim() === "") {
-                          userEditedAmount = false;
-                          syncAutoAmount(true);
-                        }
-                      }, 10);
-                    }
-                  });
-                }
-              }
+                  if in_single or in_double or in_template:
+                      if escaped:
+                          escaped = False
+                          idx += 1
+                          continue
+                      if ch == "\\":
+                          escaped = True
+                          idx += 1
+                          continue
+                      if in_single and ch == "'":
+                          in_single = False
+                      elif in_double and ch == '"':
+                          in_double = False
+                      elif in_template and ch == "`":
+                          in_template = False
+                      idx += 1
+                      continue
 
-              if (!envelopesInput.dataset.sbBound) {
-                envelopesInput.dataset.sbBound = "1";
-                envelopesInput.addEventListener("input", function () {
-                  setTimeout(function () { syncAutoAmount(true); }, 0);
-                });
-                envelopesInput.addEventListener("change", function () {
-                  setTimeout(function () { syncAutoAmount(true); }, 0);
-                });
-              }
+                  if ch == "/" and nxt == "/":
+                      in_line_comment = True
+                      idx += 2
+                      continue
+                  if ch == "/" and nxt == "*":
+                      in_block_comment = True
+                      idx += 2
+                      continue
+                  if ch == "/" and nxt not in ("/", "*") and can_start_regex(src, idx):
+                      in_regex = True
+                      in_regex_class = False
+                      idx += 1
+                      continue
 
-              var currentAmount = String(amountInput.value || "").trim();
-              if (currentAmount === "" || Number(currentAmount) <= 0) {
-                userEditedAmount = false;
-              }
+                  if ch == "'":
+                      in_single = True
+                  elif ch == '"':
+                      in_double = True
+                  elif ch == "`":
+                      in_template = True
+                  elif ch == "{":
+                      depth += 1
+                  elif ch == "}":
+                      depth -= 1
+                      if depth == 0:
+                          end = idx + 1
+                          break
+                  idx += 1
 
-              if (!userEditedAmount || forceIfEmpty) {
-                var n = parseInt(envelopesInput.value, 10);
-                if (n >= 1) {
-                  var computed = calcStepSeriesSum(n, getCurrencyMode());
-                  if (computed > 0 && (currentAmount === "" || Number(currentAmount) <= 0 || !userEditedAmount)) {
-                    setNativeValue(amountInput, computed);
-                    return true;
-                  }
-                }
-              }
-              return false;
-            }
+              if end == -1:
+                  raise RuntimeError(f"Closing brace not found for [{label}]")
+              return src[:start] + replacement + src[end:]
 
-            function addAnyTimeOption() {
-              var selects = document.querySelectorAll("select");
-              for (var i = 0; i < selects.length; i++) {
-                var sel = selects[i];
-                var opts = Array.from(sel.options || []);
-                var hasPeriod = opts.some(function (o) {
-                  return /каждый день|раз в 3 дня|раз в неделю|раз в месяц|daily|weekly|monthly/i.test(o.textContent || "");
-                });
-                var hasAnyTime = opts.some(function (o) {
-                  return /любое время|anytime/i.test(o.textContent || o.value || "");
-                });
-                if (hasPeriod && !hasAnyTime) {
-                  var opt = document.createElement("option");
-                  opt.value = "anytime";
-                  opt.textContent = "Любое время";
-                  sel.appendChild(opt);
-                }
-              }
-            }
+          # 1. ALLOWED_PERIODS & PERIOD_DAYS_MAP
+          html = replace_exact(
+              html,
+              'const ALLOWED_PERIODS = ["daily", "3days", "weekly", "monthly"];',
+              'const ALLOWED_PERIODS = ["daily", "3days", "weekly", "monthly", "anytime"];',
+              "ALLOWED_PERIODS"
+          )
+          html = replace_exact(
+              html,
+              'monthly: 30\n    };',
+              'monthly: 30,\n      anytime: 0\n    };',
+              "PERIOD_DAYS_MAP"
+          )
 
-            // Перехват нажатия кнопки создания, если поле суммы ещё пустое
-            document.addEventListener("click", function (e) {
-              var btn = e.target && e.target.closest ? e.target.closest("button, [role='button']") : null;
-              if (btn && /создать\s*копилку|create/i.test(btn.textContent || "")) {
-                var pair = findInputs();
-                if (pair.amountInput && String(pair.amountInput.value || "").trim() === "") {
-                  syncAutoAmount(true);
-                }
-              }
-              setTimeout(function () {
-                syncAutoAmount(false);
-                addAnyTimeOption();
-              }, 25);
-            }, true);
+          # 2. Option "anytime" in period select
+          if 'value="anytime"' not in html:
+              html = replace_exact(
+                  html,
+                  '<option value="monthly" data-i18n="freqMonthly">Раз в месяц</option>',
+                  '<option value="monthly" data-i18n="freqMonthly">Раз в месяц</option>\n            <option value="anytime" data-i18n="freqAnytime">Любое время</option>',
+                  "period option anytime"
+              )
 
-            function tick() {
-              syncAutoAmount(false);
-              addAnyTimeOption();
-            }
+          # 3. Localizations for freqAnytime & shortanytime
+          lang_patches = [
+              ('freqMonthly: "Раз в месяц",', 'freqMonthly: "Раз в месяц",\n        freqAnytime: "Любое время",', "ru freqAnytime"),
+              ('shortmonthly: "раз в месяц",', 'shortmonthly: "раз в месяц",\n        shortanytime: "любое время",', "ru shortanytime"),
+              ('freqMonthly: "O dată pe lună",', 'freqMonthly: "O dată pe lună",\n        freqAnytime: "Oricând",', "ro freqAnytime"),
+              ('shortmonthly: "lunar",', 'shortmonthly: "lunar",\n        shortanytime: "oricând",', "ro shortanytime"),
+              ('freqMonthly: "Every month",', 'freqMonthly: "Every month",\n        freqAnytime: "Any time",', "en freqAnytime"),
+              ('shortmonthly: "monthly",', 'shortmonthly: "monthly",\n        shortanytime: "any time",', "en shortanytime"),
+              ('freqMonthly: "Ogni mese",', 'freqMonthly: "Ogni mese",\n        freqAnytime: "Qualsiasi momento",', "it freqAnytime"),
+              ('shortmonthly: "ogni mese",', 'shortmonthly: "ogni mese",\n        shortanytime: "qualsiasi momento",', "it shortanytime"),
+          ]
+          for old, new, lbl in lang_patches:
+              if new not in html:
+                  html = replace_exact(html, old, new, lbl)
 
-            if (document.readyState === "loading") {
-              document.addEventListener("DOMContentLoaded", tick);
-            } else {
-              tick();
-            }
-            document.addEventListener("change", function () { setTimeout(tick, 20); }, true);
-            setInterval(tick, 500);
-          })();
-          </script>
-          '''.strip()
+          # 4. Anytime handling in computeCompletionDate
+          if 'period === "anytime"' not in html:
+              html = replace_exact(
+                  html,
+                  'function computeCompletionDate(remainingCount, period, lang) {',
+                  'function computeCompletionDate(remainingCount, period, lang) {\n      if (period === "anytime") return (I18N[lang] && I18N[lang].shortanytime) || "любое время";',
+                  "computeCompletionDate anytime"
+              )
 
-          if "savebox-auto-amount-and-anytime" not in html:
-              if "</body>" in html:
-                  html = html.replace("</body>", patch_script + "\n</body>", 1)
-              else:
-                  html = html + "\n" + patch_script + "\n"
+          # 5. Auto target calculation helper before schedulePreviewUpdate
+          helper_code = '''function computeAutoTargetBySteps(count, currency) {
+      const n = Math.max(10, Math.min(200, Math.floor(Number(count) || 30)));
+      const step = ["EUR", "USD"].includes(currency) ? 1 : 10;
+      let total = 0;
+      for (let i = 1; i <= n; i++) total += i * step;
+      return total;
+    }
+
+    function resolveTargetAmount(rawTargetStr, safeCount, currency) {
+      const trimmed = String(rawTargetStr ?? "").trim();
+      const parsed = parseNumericInput(trimmed);
+      if (trimmed === "" || !Number.isFinite(parsed)) {
+        return { valid: true, amount: computeAutoTargetBySteps(safeCount, currency) };
+      }
+      if (parsed < 0.01 || parsed > 1000000000) {
+        return { valid: false, amount: 0 };
+      }
+      return { valid: true, amount: Math.min(parsed, 1000000000) };
+    }
+
+    '''
+          if "function computeAutoTargetBySteps(" not in html:
+              html = replace_exact(
+                  html,
+                  "function schedulePreviewUpdate()",
+                  helper_code + "function schedulePreviewUpdate()",
+                  "auto target helpers"
+              )
+
+          # 6. Replace updatePreviewNow and applyNewGoal individually by brace matching
+          new_preview_fn = '''function updatePreviewNow() {
+      const rawTargetStr = document.getElementById("goalTargetInput").value;
+      const rawCount = parseCountInput(document.getElementById("goalCountInput").value);
+      const safeCount = Number.isFinite(rawCount) ? Math.max(10, Math.min(200, rawCount)) : 30;
+      const currency = document.getElementById("goalCurrencySelect").value;
+      const period = document.getElementById("goalPeriodSelect").value;
+
+      const resolved = resolveTargetAmount(rawTargetStr, safeCount, currency);
+      const safeTarget = resolved.valid ? resolved.amount : 0;
+      document.getElementById("goalTargetInput").placeholder = String(computeAutoTargetBySteps(safeCount, currency));
+
+      const prevCurrency = appState.currency;
+      appState.currency = currency;
+      const centsArr = calculateEnvelopeCents(safeTarget, safeCount, formSelectedMode);
+      appState.currency = prevCurrency;
+
+      const minCents = centsArr[0];
+      const maxCents = centsArr[centsArr.length - 1];
+      const totalCents = centsArr.reduce((acc, v) => acc + v, 0);
+      const avgCents = Math.round(totalCents / safeCount);
+
+      document.getElementById("previewAvg").textContent = formatMoney(avgCents, currency, true);
+      document.getElementById("previewRange").textContent =
+        minCents === maxCents
+          ? formatMoney(minCents, currency, true)
+          : `${formatMoney(minCents, currency, false)} — ${formatMoney(maxCents, currency, true)}`;
+      document.getElementById("previewEta").textContent = computeCompletionDate(safeCount, period, appState.lang);
+    }'''
+
+          new_apply_fn = '''function applyNewGoal() {
+      const t = I18N[appState.lang];
+      const rawTargetStr = document.getElementById("goalTargetInput").value;
+      const rawCount = parseCountInput(document.getElementById("goalCountInput").value);
+      const currency = ALLOWED_CURRENCIES.includes(document.getElementById("goalCurrencySelect").value)
+        ? document.getElementById("goalCurrencySelect").value
+        : "MDL";
+
+      if (!Number.isInteger(rawCount) || rawCount < 10 || rawCount > 200) {
+        showToast(t.toastInvalidGoal);
+        return;
+      }
+
+      const resolved = resolveTargetAmount(rawTargetStr, rawCount, currency);
+      if (!resolved.valid) {
+        showToast(t.toastInvalidGoal);
+        return;
+      }
+
+      const icon = document.getElementById("goalIconSelect").value || "🎯";
+      const enteredTitle = document.getElementById("goalTitleInput").value.trim().slice(0, 80);
+      const title = enteredTitle || t.defaultGoalTitle;
+      const period = ALLOWED_PERIODS.includes(document.getElementById("goalPeriodSelect").value)
+        ? document.getElementById("goalPeriodSelect").value
+        : "weekly";
+
+      const newGoal = {
+        ...appState,
+        id: createGoalId(),
+        title,
+        icon,
+        target: Math.max(1, Math.round(resolved.amount)),
+        count: rawCount,
+        currency,
+        mode: formSelectedMode,
+        period,
+        reminderTime: "09:00",
+        reminderEnabled: false,
+        reminderFrequency: "daily",
+        reminderWeekday: 1,
+        reminderDay: 1,
+        reminderMonth: 1,
+        checked: new Array(rawCount).fill(false)
+      };
+      goals.push(newGoal);
+      appState = newGoal;
+      activeGoalId = newGoal.id;
+      isCreatingNewGoal = false;
+      saveStateToStorage(true);
+      closeModal("modalCreate");
+      renderMainScreen();
+    }'''
+
+          html = replace_block_by_signature(html, "function updatePreviewNow()", new_preview_fn, "updatePreviewNow")
+          html = replace_block_by_signature(html, "function applyNewGoal()", new_apply_fn, "applyNewGoal")
 
           with open(index_path, "w", encoding="utf-8") as f:
               f.write(html)
-          print("Patched index.html with step-by-step auto calculation (1..50 / 10..500) and 'Любое время'.")
+          print("Successfully patched index.html with strict checks.")
           PYEOF
 
-      - name: Localize goal name placeholder for all languages and bump versionCode
+      - name: Syntax-check patched JS
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - << 'PYEOF'
+          import re
+          html = open("android-project/app/src/main/assets/index.html", encoding="utf-8").read()
+          scripts = re.findall(r"<script[^>]*>(.*?)</script>", html, re.S)
+          assert scripts, "No <script> blocks found in index.html"
+          open("/tmp/check.js", "w", encoding="utf-8").write("\n;\n".join(scripts))
+          PYEOF
+          node --check /tmp/check.js
+
+      - name: Bump versionCode
         shell: bash
         run: |
           set -euo pipefail
@@ -291,6 +388,7 @@ jobs:
           import os, re, sys
 
           run_number = int(sys.argv[1])
+          bumped = False
           for gradle_path in ("android-project/app/build.gradle", "android-project/app/build.gradle.kts"):
               if os.path.exists(gradle_path):
                   with open(gradle_path, "r", encoding="utf-8") as f:
@@ -305,54 +403,32 @@ jobs:
                       with open(gradle_path, "w", encoding="utf-8") as f:
                           f.write(updated)
                       print(f"Updated versionCode={run_number} in {gradle_path}")
+                      bumped = True
                   break
+          if not bumped:
+              raise RuntimeError("Could not update versionCode in app/build.gradle(.kts)")
           PYEOF
 
-      - name: Rebrand UI and metadata to Cainari-Factory
+      - name: Rebrand UI title to Cainari-Factory
         shell: bash
         run: |
           set -euo pipefail
           python3 - << 'PYEOF'
-          import glob, os, re
-
-          app_dir = "android-project/app"
-          src_main = os.path.join(app_dir, "src", "main")
-          res_dir = os.path.join(src_main, "res")
-          assets_dir = os.path.join(src_main, "assets")
-          manifest_path = os.path.join(src_main, "AndroidManifest.xml")
+          import os
 
           brand_target = "Cainari-Factory"
-          brand_re = re.compile(r'(?i)\bapp[\s-]*data[\s-]*base(?:[\s_-]*hq)?\b')
+          exact_old = "AppDataBase-HQ"
 
-          def replace_brand_safe(text):
-              def _repl(m):
-                  s, e = m.start(), m.end()
-                  before = text[max(0, s - 16):s].lower()
-                  after = text[e:min(len(text), e + 16)].lower()
-                  if re.search(r'(?:com|org|net|io)\.$', before) or after.startswith((".savebox", ".db", "_")):
-                      return m.group(0)
-                  return brand_target
-              return brand_re.sub(_repl, text)
-
-          for root_dir in (assets_dir, res_dir):
-              if not os.path.isdir(root_dir):
-                  continue
-              for fpath in sorted(glob.glob(os.path.join(root_dir, "**", "*"), recursive=True)):
-                  if os.path.isfile(fpath) and fpath.lower().endswith((".html", ".htm", ".js", ".css", ".json", ".xml")):
-                      with open(fpath, "r", encoding="utf-8", errors="ignore") as f:
-                          orig = f.read()
-                      upd = replace_brand_safe(orig)
-                      if upd != orig:
-                          with open(fpath, "w", encoding="utf-8") as f:
-                              f.write(upd)
-
-          if os.path.exists(manifest_path):
-              with open(manifest_path, "r", encoding="utf-8", errors="ignore") as f:
-                  orig = f.read()
-              upd = replace_brand_safe(orig)
-              if upd != orig:
-                  with open(manifest_path, "w", encoding="utf-8") as f:
-                      f.write(upd)
+          index_path = "android-project/app/src/main/assets/index.html"
+          if os.path.exists(index_path):
+              with open(index_path, "r", encoding="utf-8") as f:
+                  txt = f.read()
+              if exact_old in txt:
+                  with open(index_path, "w", encoding="utf-8") as f:
+                      f.write(txt.replace(exact_old, brand_target))
+                  print(f"Updated {exact_old} -> {brand_target} in index.html")
+              else:
+                  print(f"WARNING: {exact_old!r} not found in index.html")
           PYEOF
 
       - name: Build debug APK
@@ -364,7 +440,7 @@ jobs:
           AAPT2=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name aapt2 | sort -V | tail -n 1)
           PKG=$("$AAPT2" dump badging android-project/app/build/outputs/apk/debug/app-debug.apk | sed -n "s/.*package: name='\([^']*\)'.*/\1/p")
           echo "Detected package: $PKG"
-          test -n "$PKG" || { echo "ERROR: Could not detect package name"; exit 1; }
+          test -n "$PKG"
           echo "APP_PACKAGE=$PKG" >> "$GITHUB_ENV"
 
       - name: Upload APK artifact
@@ -401,10 +477,21 @@ jobs:
             exit 1
           fi
           adb exec-out screencap -p > test-results/01_launch.png
-          adb shell monkey -p "$APP_PACKAGE" --pct-syskeys 0 --pct-appswitch 0 --throttle 100 -v 150 > test-results/monkey.log 2>&1 || true
+          adb shell monkey -p "$APP_PACKAGE" --pct-syskeys 0 --pct-appswitch 0 --throttle 100 -v 500 > test-results/monkey.log 2>&1 || true
           sleep 3
           adb exec-out screencap -p > test-results/02_after_stress_test.png
           adb logcat -d > test-results/logcat.txt
+          if [ -n "$APP_PID" ]; then
+            if adb logcat -d --pid="$APP_PID" | grep -E "ERROR:CONSOLE|Uncaught" > /dev/null; then
+              echo "JS errors detected in SaveBox WebView (PID $APP_PID):"
+              adb logcat -d --pid="$APP_PID" | grep -E "ERROR:CONSOLE|Uncaught" | head -20
+              exit 1
+            fi
+          fi
+          if grep -E "ERROR:CONSOLE|Uncaught" test-results/logcat.txt > /dev/null; then
+            echo "WARNING: Non-SaveBox console/uncaught errors in system logcat (ignored):"
+            grep -E "ERROR:CONSOLE|Uncaught" test-results/logcat.txt | head -10
+          fi
           EOF
           chmod +x run_emulator_test.sh
 
@@ -421,12 +508,12 @@ jobs:
           script: ./run_emulator_test.sh
 
       - name: Check Logs for App Crashes
-        if: always() && (steps.emulator.outcome == 'success' || steps.emulator.outcome == 'failure')
+        if: always() && (steps.emulator.outcome == 'success' || steps.emulator.outcome == 'failure' || steps.emulator.outcome == 'cancelled')
         run: |
           test -f test-results/logcat.txt || { echo "ERROR: logcat.txt missing"; exit 1; }
-          if grep -q "FATAL EXCEPTION" test-results/logcat.txt && grep -q "$APP_PACKAGE" test-results/logcat.txt; then
+          if grep -A 12 "FATAL EXCEPTION" test-results/logcat.txt | grep -q "$APP_PACKAGE"; then
             echo "CRASH DETECTED IN SAVEBOX!"
-            grep -B 5 -A 25 "FATAL EXCEPTION" test-results/logcat.txt
+            grep -B 3 -A 20 "FATAL EXCEPTION" test-results/logcat.txt
             exit 1
           fi
           echo "SaveBox ($APP_PACKAGE) passed cloud emulator test without crashes!"
@@ -439,12 +526,6 @@ jobs:
           path: test-results/
           if-no-files-found: warn
           retention-days: 14
-
-      - name: Remove old release asset before updating v1.0
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release delete-asset v1.0 app-debug.apk --yes || true
 
       - name: Publish updated APK to Releases
         uses: softprops/action-gh-release@v2
