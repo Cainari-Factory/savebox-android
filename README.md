@@ -19,17 +19,11 @@ No cloud accounts, no ads, no hidden subscriptions, and no data sent over the in
 ### ✨ Key Features
 
 * **Quick Presets & Custom Goals:** instantly create a savings box from built-in templates (gaming console, PC/laptop, car, vacation, smartphone, home renovation) or set up your own goal with a custom name and icon.
-
-* **Flexible Envelope System:** customize the number of envelopes from **10 to 200** and choose a deposit frequency (daily, weekly, and more) that fits your real schedule.
-
+* **Flexible Envelope System:** customize the number of envelopes from **10 to 200** with automatic target calculation and choose a deposit frequency (**daily, every 3 days, weekly, monthly, or any time**) that fits your real schedule.
 * **Two Distribution Modes:** pick between **Progressive** (starting small and gradually increasing) and **Equal Parts** (a fixed amount every time) with automatic average deposit calculation.
-
 * **Multi-Currency Support:** track your savings in your preferred currency (**MDL**, **USD**, **EUR**, and others).
-
 * **Multilingual Interface:** switch languages directly from the main screen (**EN**, **RU**, **RO**, **IT**) with translated headings, buttons, and input placeholders.
-
 * **100% Local Storage:** all data stays exclusively on your device with no registration and no internet connection required.
-
 * **Signature Cainari-Factory Quality:** modern dark interface with neon-cyan accents, intuitive navigation, and verified builds tested in **Google Firebase Test Lab** and Android emulator suites.
 
 ---
@@ -43,6 +37,18 @@ No cloud accounts, no ads, no hidden subscriptions, and no data sent over the in
 5. Tap **“Install”** and wait for the installation to finish.
 
 Once installed, SaveBox is ready to use!
+
+---
+
+### 💬 Community & Support
+
+* **Discord Community:** [Join Cainari-Factory Discord](https://discord.gg/8RvHEBgu) for updates, ideas, and feedback.
+* **Report a Bug:** [Open an Issue on GitHub](https://github.com/Cainari-Factory/savebox-android/issues).
+* **Support the Project (Voluntary, MDL):**
+  * **IBAN:** `MD37VI022520100012543MDL`
+  * **Recipient:** `CONSTANTIN ISTRATII`
+  * **Bank:** `BC "Victoriabank" S.A.`
+  * **SWIFT:** `VICBMD2X`
 
 ---
 
