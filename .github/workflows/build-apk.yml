@@ -50,8 +50,10 @@ jobs:
           mkdir -p android-project
           unzip -q -o SaveBoxAndroidProject.zip -d android-project
 
-      - name: Patch index.html logic strictly (auto-sum by N, "Любое время" & dynamic year)
+      - name: Patch index.html logic strictly (auto-sum by N, "Любое время", dynamic year & support block)
         shell: bash
+        env:
+          REPO_URL: https://github.com/${{ github.repository }}
         run: |
           set -euo pipefail
           python3 - << 'PYEOF'
@@ -378,9 +380,283 @@ jobs:
               "footer year dynamic script"
           )
 
+          # 8. Inject Community & Support block (Discord, Bank Support Details, GitHub Issues)
+          repo_url = os.environ.get("REPO_URL", "https://github.com/Cainari-Factory")
+          support_style = textwrap.dedent('''\
+              <style id="cfSupportStyle">
+                .cf-support-bar {
+                  display: flex;
+                  flex-wrap: wrap;
+                  justify-content: center;
+                  gap: 8px;
+                  margin: 14px auto 8px;
+                  padding: 0 12px;
+                }
+                .cf-support-btn {
+                  display: inline-flex;
+                  align-items: center;
+                  gap: 6px;
+                  padding: 8px 13px;
+                  border-radius: 12px;
+                  border: 1px solid rgba(255, 255, 255, 0.16);
+                  background: rgba(255, 255, 255, 0.08);
+                  color: inherit;
+                  font-size: 13px;
+                  font-weight: 600;
+                  text-decoration: none;
+                  cursor: pointer;
+                }
+                .cf-support-btn:active {
+                  transform: scale(0.97);
+                }
+                .cf-support-modal-backdrop {
+                  position: fixed;
+                  inset: 0;
+                  background: rgba(0, 0, 0, 0.65);
+                  display: none;
+                  align-items: center;
+                  justify-content: center;
+                  z-index: 9999;
+                  padding: 16px;
+                }
+                .cf-support-modal-backdrop.open {
+                  display: flex;
+                }
+                .cf-support-modal {
+                  width: 100%;
+                  max-width: 360px;
+                  border-radius: 18px;
+                  padding: 18px;
+                  background: #141c2f;
+                  color: #f3f6ff;
+                  border: 1px solid rgba(255, 255, 255, 0.14);
+                  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
+                }
+                .cf-support-modal h3 {
+                  margin: 0 0 8px;
+                  font-size: 17px;
+                }
+                .cf-support-modal p {
+                  margin: 0 0 12px;
+                  font-size: 13px;
+                  opacity: 0.85;
+                  line-height: 1.45;
+                }
+                .cf-support-box {
+                  background: rgba(255, 255, 255, 0.06);
+                  border-radius: 12px;
+                  padding: 10px 12px;
+                  font-family: monospace;
+                  font-size: 12.5px;
+                  line-height: 1.55;
+                  margin-bottom: 14px;
+                  word-break: break-all;
+                }
+                .cf-support-actions {
+                  display: flex;
+                  flex-wrap: wrap;
+                  gap: 8px;
+                  justify-content: flex-end;
+                }
+                .cf-support-actions button {
+                  padding: 8px 12px;
+                  border-radius: 10px;
+                  border: none;
+                  font-size: 13px;
+                  font-weight: 600;
+                  cursor: pointer;
+                }
+                .cf-btn-primary {
+                  background: #2f7df6;
+                  color: #ffffff;
+                }
+                .cf-btn-secondary {
+                  background: rgba(255, 255, 255, 0.14);
+                  color: #ffffff;
+                }
+              </style>
+              ''')
+
+          support_html = textwrap.dedent(f'''\
+              <div class="cf-support-bar" id="cfSupportBar">
+                <a class="cf-support-btn" id="cfBtnDiscord" href="https://discord.gg/8RvHEBgu" target="_blank" rel="noopener noreferrer">💬 Discord</a>
+                <button type="button" class="cf-support-btn" id="cfBtnSupport">💙 <span id="cfBtnSupportLabel">Поддержать проект</span></button>
+                <a class="cf-support-btn" id="cfBtnIssues" href="{repo_url}/issues" target="_blank" rel="noopener noreferrer">🐞 <span id="cfBtnIssuesLabel">Сообщить об ошибке</span></a>
+              </div>
+              <div class="cf-support-modal-backdrop" id="cfSupportModal">
+                <div class="cf-support-modal" role="dialog" aria-modal="true">
+                  <h3 id="cfSupportTitle">Поддержка проекта</h3>
+                  <p id="cfSupportDesc">Добровольная поддержка разработчика (MDL):</p>
+                  <div class="cf-support-box" id="cfSupportBox">IBAN: MD37VI022520100012543MDL<br>Получатель: CONSTANTIN ISTRATII<br>Банк: BC "Victoriabank" S.A.<br>SWIFT: VICBMD2X</div>
+                  <div class="cf-support-actions">
+                    <button type="button" class="cf-btn-primary" id="cfCopyIbanBtn">Скопировать IBAN</button>
+                    <button type="button" class="cf-btn-secondary" id="cfCopyAllBtn">Все реквизиты</button>
+                    <button type="button" class="cf-btn-secondary" id="cfCloseSupportBtn">Закрыть</button>
+                  </div>
+                </div>
+              </div>
+              ''')
+
+          support_script = textwrap.dedent('''\
+              <script id="cfSupportScript">
+                (function () {
+                  const IBAN = "MD37VI022520100012543MDL";
+                  const FULL_DETAILS =
+                    "IBAN: MD37VI022520100012543MDL\\n" +
+                    "Recipient: CONSTANTIN ISTRATII\\n" +
+                    "Bank: BC \\"Victoriabank\\" S.A.\\n" +
+                    "SWIFT: VICBMD2X";
+
+                  const L = {
+                    ru: {
+                      btnSupport: "Поддержать проект",
+                      btnIssues: "Сообщить об ошибке",
+                      title: "Поддержка проекта",
+                      desc: "Добровольная поддержка разработчика (Истратий Константин, MDL):",
+                      copyIban: "Скопировать IBAN",
+                      copyAll: "Все реквизиты",
+                      close: "Закрыть",
+                      copiedIban: "IBAN скопирован",
+                      copiedAll: "Реквизиты скопированы"
+                    },
+                    ro: {
+                      btnSupport: "Susține proiectul",
+                      btnIssues: "Raportează o eroare",
+                      title: "Susține proiectul",
+                      desc: "Sprijin voluntar pentru dezvoltator (Constantin Istratii, MDL):",
+                      copyIban: "Copiază IBAN",
+                      copyAll: "Toate detaliile",
+                      close: "Închide",
+                      copiedIban: "IBAN copiat",
+                      copiedAll: "Detalii copiate"
+                    },
+                    en: {
+                      btnSupport: "Support Project",
+                      btnIssues: "Report a Bug",
+                      title: "Support Project",
+                      desc: "Voluntary support for the developer (Constantin Istratii, MDL):",
+                      copyIban: "Copy IBAN",
+                      copyAll: "Copy All",
+                      close: "Close",
+                      copiedIban: "IBAN copied",
+                      copiedAll: "Details copied"
+                    },
+                    it: {
+                      btnSupport: "Supporta il progetto",
+                      btnIssues: "Segnala un errore",
+                      title: "Supporta il progetto",
+                      desc: "Supporto volontario allo sviluppatore (Constantin Istratii, MDL):",
+                      copyIban: "Copia IBAN",
+                      copyAll: "Tutti i dettagli",
+                      close: "Chiudi",
+                      copiedIban: "IBAN copiato",
+                      copiedAll: "Dettagli copiati"
+                    }
+                  };
+
+                  function currentLang() {
+                    try {
+                      if (typeof appState !== "undefined" && appState && appState.lang && L[appState.lang]) {
+                        return appState.lang;
+                      }
+                    } catch (_) {}
+                    return "ru";
+                  }
+
+                  function syncSupportTexts() {
+                    const t = L[currentLang()] || L.ru;
+                    const setTxt = (id, val) => {
+                      const el = document.getElementById(id);
+                      if (el) el.textContent = val;
+                    };
+                    setTxt("cfBtnSupportLabel", t.btnSupport);
+                    setTxt("cfBtnIssuesLabel", t.btnIssues);
+                    setTxt("cfSupportTitle", t.title);
+                    setTxt("cfSupportDesc", t.desc);
+                    setTxt("cfCopyIbanBtn", t.copyIban);
+                    setTxt("cfCopyAllBtn", t.copyAll);
+                    setTxt("cfCloseSupportBtn", t.close);
+                  }
+
+                  function copyText(text, toastMsg) {
+                    const notify = () => {
+                      try {
+                        if (typeof showToast === "function") showToast(toastMsg);
+                      } catch (_) {}
+                    };
+                    if (navigator.clipboard && navigator.clipboard.writeText) {
+                      navigator.clipboard.writeText(text).then(notify).catch(() => fallbackCopy(text, notify));
+                    } else {
+                      fallbackCopy(text, notify);
+                    }
+                  }
+
+                  function fallbackCopy(text, done) {
+                    const ta = document.createElement("textarea");
+                    ta.value = text;
+                    ta.style.position = "fixed";
+                    ta.style.opacity = "0";
+                    document.body.appendChild(ta);
+                    ta.select();
+                    try { document.execCommand("copy"); } catch (_) {}
+                    document.body.removeChild(ta);
+                    done();
+                  }
+
+                  window.addEventListener("DOMContentLoaded", () => {
+                    syncSupportTexts();
+                    const modal = document.getElementById("cfSupportModal");
+                    const openBtn = document.getElementById("cfBtnSupport");
+                    const closeBtn = document.getElementById("cfCloseSupportBtn");
+                    const copyIbanBtn = document.getElementById("cfCopyIbanBtn");
+                    const copyAllBtn = document.getElementById("cfCopyAllBtn");
+
+                    if (openBtn && modal) {
+                      openBtn.addEventListener("click", () => {
+                        syncSupportTexts();
+                        modal.classList.add("open");
+                      });
+                    }
+                    if (closeBtn && modal) {
+                      closeBtn.addEventListener("click", () => modal.classList.remove("open"));
+                    }
+                    if (modal) {
+                      modal.addEventListener("click", (e) => {
+                        if (e.target === modal) modal.classList.remove("open");
+                      });
+                    }
+                    if (copyIbanBtn) {
+                      copyIbanBtn.addEventListener("click", () => {
+                        const t = L[currentLang()] || L.ru;
+                        copyText(IBAN, t.copiedIban);
+                      });
+                    }
+                    if (copyAllBtn) {
+                      copyAllBtn.addEventListener("click", () => {
+                        const t = L[currentLang()] || L.ru;
+                        copyText(FULL_DETAILS, t.copiedAll);
+                      });
+                    }
+                  });
+                })();
+              </script>
+              ''')
+
+          if 'id="cfSupportStyle"' not in html:
+              html = replace_exact(html, "</head>", support_style + "</head>", "inject support CSS")
+          if 'id="cfSupportBar"' not in html:
+              html = replace_exact(
+                  html,
+                  '<div class="footer-copy">© <span id="footerYear">2026</span> Istratii •',
+                  support_html + '<div class="footer-copy">© <span id="footerYear">2026</span> Istratii •',
+                  "inject support HTML"
+              )
+          if 'id="cfSupportScript"' not in html:
+              html = replace_exact(html, "</body>", support_script + "</body>", "inject support JS")
+
           with open(index_path, "w", encoding="utf-8") as f:
               f.write(html)
-          print("Successfully patched index.html with strict checks.")
+          print("Successfully patched index.html with strict checks and support block.")
           PYEOF
 
       - name: Syntax-check patched JS
@@ -550,6 +826,11 @@ jobs:
           name: SaveBox — Cainari-Factory v1.0 (build #${{ github.run_number }})
           body: |
             Автоматическая сборка #${{ github.run_number }} (`versionCode: ${{ github.run_number }}`).
+
+            **Разработчик:** Истратий Константин (Cainari-Factory)
+            **Сообщество Discord:** https://discord.gg/8RvHEBgu
+            **Сообщить об ошибке:** https://github.com/${{ github.repository }}/issues
+            **Поддержать проект (MDL):** IBAN `MD37VI022520100012543MDL` • CONSTANTIN ISTRATII • BC "Victoriabank" S.A. (`VICBMD2X`)
           files: android-project/app/build/outputs/apk/debug/app-debug.apk
           overwrite_files: true
           make_latest: true
